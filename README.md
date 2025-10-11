@@ -22,6 +22,6 @@ python ChessNetwork.py --data fens_training_set.csv --epochs 10 --batch-size 128
 2) top_3 - accuracy among top 3 predictions
 3) MRR - mean reciprocal rank
 4) NLL - negative log-likelihood
-5) expected calibration error
+5) ECE - expected calibration error
 
 ## [Trained model](https://huggingface.co/G1Gru/ChessPredicModel)
