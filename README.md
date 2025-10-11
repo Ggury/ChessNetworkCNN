@@ -23,3 +23,5 @@ python ChessNetwork.py --data fens_training_set.csv --epochs 10 --batch-size 128
 3) MRR - mean reciprocal rank
 4) NLL - negative log-likelihood
 5) expected calibration error
+
+## [Trained model](https://huggingface.co/G1Gru/ChessPredicModel)
