@@ -1,18 +1,3 @@
-#!/usr/bin/env python3
-"""
-train_chess_move_predictor.py
-
-Полноценный скрипт для обучения предсказателя хода по FEN -> res (UCI move).
-- Требует CSV с колонками: 'fen' и 'res' (UCI, например "h5f3").
-- Использует словарь всех уникальных ходов из train (label-encoding).
-- Маскирует нелегальные ходы при вычислении softmax/вероятностей.
-- Вычисляет метрики: Top-1/Top-k, MRR, NLL, Brier, ECE.
-- Сохраняет чекпоинты модели и словарь moves.json.
-
-Запуск:
-    python train_chess_move_predictor.py --data dataset.csv --epochs 10 --batch-size 128 --outdir runs/exp1
-"""
-
 import argparse
 import json
 import math
@@ -53,17 +38,16 @@ def fen_to_planes(fen: str, add_extra: bool = True) -> np.ndarray:
         piece = board.piece_at(square)
         if piece:
             idx = PIECE_TO_INDEX[piece.symbol()]
-            r = 7 - chess.square_rank(square)  # ensure rank 8 is row 0
+            r = 7 - chess.square_rank(square)  
             c = chess.square_file(square)
             planes[idx, r, c] = 1.0
 
     extras = []
     if add_extra:
-        # side to move channel (1 if white to move else 0)
         stm = np.full((1, 8, 8), 1.0 if board.turn == chess.WHITE else 0.0, dtype=np.float32)
         extras.append(stm)
 
-        # castling rights: four channels: KQkq
+
         cr = []
         cr.append(np.full((1,8,8), 1.0 if board.has_kingside_castling_rights(chess.WHITE) else 0.0, dtype=np.float32))
         cr.append(np.full((1,8,8), 1.0 if board.has_queenside_castling_rights(chess.WHITE) else 0.0, dtype=np.float32))
@@ -71,7 +55,7 @@ def fen_to_planes(fen: str, add_extra: bool = True) -> np.ndarray:
         cr.append(np.full((1,8,8), 1.0 if board.has_queenside_castling_rights(chess.BLACK) else 0.0, dtype=np.float32))
         extras.extend(cr)
 
-        # en-passant file as a single plane (0 if none, else file index+1)
+
         ep_plane = np.zeros((1,8,8), dtype=np.float32)
         if board.ep_square is not None:
             r = 7 - chess.square_rank(board.ep_square)
@@ -185,7 +169,6 @@ class ChessCNNPolicy(nn.Module):
         super().__init__()
         self.embed_dim = 256
         self.num_attention_heads = 8
-        # convolutional trunk
         self.trunk = nn.Sequential(
             nn.Conv2d(in_channels, 64, kernel_size=3, padding=1),
             nn.BatchNorm2d(64),
@@ -219,22 +202,17 @@ class ChessCNNPolicy(nn.Module):
         )
 
     def forward(self, x, return_attention=False):
-    # CNN feature extractor
         h = self.trunk(x)  # (B, embed_dim, 8, 8)
         B, C, H, W = h.shape
         
-        # Flatten for attention
         h_flat = h.flatten(2).transpose(1, 2)  # (B, 64, embed_dim)
         
-        # Apply stacked residual attention blocks
         attention_maps = []
         for attn_layer in self.self_attention:
             h_flat = attn_layer(h_flat)
         
-        # Pooling over tokens (average or cls-style)
         h_pooled = h_flat.mean(dim=1)  # (B, embed_dim)
         
-        # Classification head
         logits = self.head(h_pooled)
         
         return logits
@@ -266,8 +244,6 @@ def legal_moves_mask_for_batch(fens: List[str], move2idx: Dict[str,int], device:
             if len(legal_idxs) > 0:
                 mask[legal_idxs] = True
             else:
-                # Если нет легальных ходов в словаре, разрешаем все ходы
-                # Это лучше, чем иметь полностью запрещенную маску
                 mask[:] = True
                 print(f"Warning: No legal moves in dictionary for FEN: {fen}")
                 
@@ -275,7 +251,6 @@ def legal_moves_mask_for_batch(fens: List[str], move2idx: Dict[str,int], device:
             
         except Exception as e:
             print(f"Error processing FEN {fen}: {e}")
-            # В случае ошибки разрешаем все ходы
             mask = torch.ones(num_moves, dtype=torch.bool, device=device)
             masks.append(mask)
     
@@ -314,7 +289,6 @@ def mean_reciprocal_rank(logits:torch.Tensor, labels:torch.Tensor, mask:torch.Te
     else:
         masked_logits = logits
     probs = F.softmax(masked_logits, dim=1)
-    # get ranks (1-based) of true labels
     sorted_desc = torch.argsort(probs, dim=1, descending=True)
     B = probs.size(0)
     ranks = []
@@ -327,7 +301,6 @@ def mean_reciprocal_rank(logits:torch.Tensor, labels:torch.Tensor, mask:torch.Te
             rank = pos[0].item() + 1
             ranks.append(rank)
     ranks = np.array(ranks, dtype=np.float32)
-    # MRR: average of 1/rank (ignore inf cases as zero)
     inv = np.where(np.isfinite(ranks), 1.0 / ranks, 0.0)
     return float(inv.mean())
 
@@ -412,7 +385,6 @@ def evaluate(model, dataloader, device, move2idx):
             all_metrics['nll'].append(nll)
             all_metrics['brier'].append(brier)
             all_metrics['ece'].append(ece)
-    # aggregate
     agg = {k: float(np.mean(v)) for k,v in all_metrics.items()}
     return agg
 
@@ -426,44 +398,33 @@ def train_epoch(model, optimizer, dataloader, device, move2idx, grad_clip=None):
         labels = labels.to(device)
         logits = model(planes)  # (B, M)
         
-        # compute mask of legal moves
         mask = legal_moves_mask_for_batch(fens, move2idx, device)
         
-        # Проверяем размерности
         assert logits.shape == mask.shape, f"Logits shape {logits.shape} != mask shape {mask.shape}"
         
-        # Безопасное применение маски
         masked_logits = logits.clone()
         
-        # Убеждаемся, что у каждого примера есть хотя бы один легальный ход
         legal_moves_per_sample = mask.any(dim=1)
         if not legal_moves_per_sample.all():
-            # Находим примеры без легальных ходов
             invalid_samples = ~legal_moves_per_sample
             print(f"Warning: {invalid_samples.sum().item()} samples have no legal moves")
             
-            # Для этих примеров разрешаем все ходы (лучше плохой ход, чем inf)
             mask[invalid_samples] = True
         
-        # Применяем маску
-        masked_logits[~mask] = float('-1e6')  # Используем большое отрицательное число вместо -inf
+        masked_logits[~mask] = float('-1e6') 
         
-        # Проверяем на NaN/inf перед вычислением потерь
         if torch.isnan(masked_logits).any() or torch.isinf(masked_logits).any():
             print("ERROR: NaN or inf in masked_logits")
             continue
             
-        # cross-entropy using masked logits
         log_probs = F.log_softmax(masked_logits, dim=1)
         
-        # Проверяем лог-вероятности
         if torch.isnan(log_probs).any() or torch.isinf(log_probs).any():
             print("ERROR: NaN or inf in log_probs")
             continue
             
         loss = F.nll_loss(log_probs, labels)
         
-        # Проверяем loss
         if torch.isnan(loss) or torch.isinf(loss):
             print(f"ERROR: Loss is {loss.item()}")
             continue
@@ -481,7 +442,7 @@ def train_epoch(model, optimizer, dataloader, device, move2idx, grad_clip=None):
     return total_loss / max(1, it)
 
 # ----------------------------
-# Helper: build move dictionary
+# build move dictionary
 # ----------------------------
 def build_move_dictionary(rows: List[Tuple[str,str]], min_freq:int=1) -> Dict[str,int]:
     """
@@ -501,21 +462,17 @@ def main(args):
     # load csv
     df = pd.read_csv(args.data, sep=None, engine='python', names=['fen','res'], header=0)
     if 'fen' not in df.columns or 'res' not in df.columns:
-        # try simpler parse: assume two columns
         df = pd.read_csv(args.data, header=None, names=['fen','res'])
     print(f"[+] Loaded {len(df)} rows")
 
-    # simple filter: drop rows with missing
     df = df.dropna(subset=['fen','res'])
     rows = list(df[['fen','res']].itertuples(index=False, name=None))
 
-    # split
     train_rows, test_rows = train_test_split(rows, test_size=args.test_size, random_state=42)
     train_rows, val_rows = train_test_split(train_rows, test_size=args.val_size, random_state=42)
 
     print(f"[+] Split: train={len(train_rows)} val={len(val_rows)} test={len(test_rows)}")
 
-    # build move dictionary from train only
     move2idx = build_move_dictionary(rows)
     idx2move = {i:m for m,i in move2idx.items()}
     print(f"[+] move2idx size: {len(move2idx)}")
@@ -523,12 +480,10 @@ def main(args):
     with open(os.path.join(args.outdir, "moves.json"), "w") as f:
         json.dump(move2idx, f, indent=2)
 
-    # detect input channels by passing a sample fen
     sample_planes = fen_to_planes(train_rows[0][0])
     in_channels = sample_planes.shape[0]
     print(f"[+] Input channels: {in_channels}")
 
-    # datasets/dataloaders
     train_ds = ChessMovesDataset(train_rows, move2idx, augment=args.augment)
     val_ds = ChessMovesDataset(val_rows, move2idx, augment=False)
     test_ds = ChessMovesDataset(test_rows, move2idx, augment=False)
@@ -551,7 +506,6 @@ def main(args):
         print(f"Batch {i}: shapes - planes: {planes.shape}, labels: {labels.shape}")
         print(f"Sample label: {labels[0].item()}, max label: {labels.max().item()}")
         
-        # Проверяем, что все лейблы в допустимом диапазоне
         if labels.max().item() >= len(move2idx):
             print(f"ERROR: Label {labels.max().item()} out of range [0, {len(move2idx)-1}]")
 
@@ -566,7 +520,6 @@ def main(args):
               f"MRR={val_metrics['mrr']:.4f}, nll={val_metrics['nll']:.4f}, ece={val_metrics['ece']:.4f}")
         scheduler.step(val_metrics['nll'])
 
-        # save checkpoint if improved top1 on val
         if val_metrics['top_1'] > best_val_top1:
             best_val_top1 = val_metrics['top_1']
             ckpt_path = os.path.join(args.outdir, f"best_model_epoch{epoch}.pt")
@@ -579,7 +532,6 @@ def main(args):
             }, ckpt_path)
             print(f"[+] Saved checkpoint to {ckpt_path}")
 
-    # final evaluation on test
     print("[+] Evaluating on test set with best model weights (if last saved then that).")
     test_metrics = evaluate(model, test_loader, device, move2idx)
     print("[+] Test metrics:", test_metrics)
